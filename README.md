@@ -15,34 +15,50 @@ en charge.
 | Entité | Rôle |
 |---|---|
 | `light.lilo…` | Lampe : allumée/éteinte et intensité (0–100 % côté Lilo) |
-| `select.lilo…_mode` | Mode automatique ou manuel |
-| `time.lilo…_allumage` | Heure d'allumage quotidienne |
-| `time.lilo…_extinction` | Heure d'extinction quotidienne |
+| `time.lilo…_allumage` | Heure à laquelle Home Assistant allume la lampe chaque jour |
+| `time.lilo…_extinction` | Heure à laquelle Home Assistant éteint la lampe chaque jour |
 | `button.lilo…_actualiser` | Relit le Lilo (après un changement fait dans l'application) |
 
-En mode automatique, le Lilo rétablit lui-même ses horaires : modifier une
-heure fait donc passer en mode manuel, comme dans l'application. Choisir
-*Automatique* applique le préréglage de l'application (100 %, 06:00–22:00).
+## Fonctionnement
+
+Le Lilo n'a pas de commande « allumer/éteindre » : il s'éclaire à l'intensité
+enregistrée, mais seulement entre ses heures d'allumage et d'extinction.
+L'intégration le garde donc en mode manuel avec une plage couvrant toute la
+journée (00:00 → 24:00, comme les boutons « Éteindre » et « Rallumer » de
+l'application). Seule l'intensité décide alors s'il éclaire, et c'est **Home
+Assistant qui tient le planning** :
+
+- à l'heure d'allumage, il rallume la lampe à la dernière intensité utilisée ;
+- à l'heure d'extinction, il l'éteint (intensité 0) ;
+- allumer ou éteindre à la main entre les deux ne dure que jusqu'au prochain
+  horaire : le planning continue chaque jour ;
+- si le Lilo est injoignable à l'heure dite, l'ordre est retenté chaque minute,
+  cinq fois au plus.
+
+Les horaires et l'intensité d'allumage sont enregistrés dans Home Assistant
+(options de l'intégration) : les entités `time` restent disponibles même si le
+Lilo est hors de portée. Au premier démarrage, l'intégration reprend les
+horaires trouvés dans le Lilo (ou 08:00 → 20:00 s'il n'en avait pas). Si Home
+Assistant est arrêté au moment d'un horaire, celui-ci est sauté : au
+redémarrage, l'état de la lampe n'est pas forcé, pour ne pas écraser un
+réglage fait à la main.
+
+Le mode automatique du Lilo n'est pas utilisé. Un changement fait depuis
+l'application officielle (mode, horaires) est annulé à la connexion suivante,
+qui remet le mode manuel et la plage de toute la journée.
 
 Les LED du Lilo clignotent à chaque connexion Bluetooth. L'intégration ne
 l'interroge donc pas en continu ; elle ne s'y connecte que :
 
 - au démarrage de Home Assistant ;
-- à chaque modification faite depuis Home Assistant ;
-- une fois par jour, une minute après l'heure d'extinction (ou d'allumage,
-  au choix dans les options de l'intégration), pour que le clignotement passe
-  inaperçu ;
+- à chaque allumage ou extinction, programmé ou manuel, au moment même où la
+  lampe change d'état ;
 - sur appui du bouton *Actualiser*.
 
-Un changement fait dans l'application officielle n'apparaît donc dans Home
-Assistant qu'au relevé suivant. À chaque connexion, l'horloge interne du Lilo
-est recalée sur celle de Home Assistant si elle a dérivé de plus d'une minute.
+À chaque connexion, l'horloge interne du Lilo est recalée sur celle de Home
+Assistant si elle a dérivé de plus d'une minute.
 
-« Allumée » signifie que la lampe est active avec une intensité non nulle : le
-Lilo ne s'éclaire réellement qu'entre l'heure d'allumage et l'heure
-d'extinction.
-
-Les modes de l'application ne sont que des préréglages de ces valeurs :
+Les modes de l'application ne sont que des préréglages des réglages internes :
 
 | Application | Intensité | Allumage | Extinction |
 |---|---|---|---|
@@ -88,11 +104,12 @@ Toutes les caractéristiques appartiennent au service
 | `e4` | lecture, écriture | Mode (uint8) : `0xc3` manuel, `0xb2` automatique |
 | `e5`, `e6` | lecture, écriture | Intensité 0–100 (uint8), 0 = éteint |
 | `e7`, `e8` | lecture, écriture | Allumage, secondes depuis minuit (uint32 LE) |
-| `e9`, `ea` | lecture, écriture | Extinction, secondes depuis minuit (uint32 LE) |
+| `e9`, `ea` | lecture, écriture | Extinction, secondes depuis minuit (uint32 LE ; 86400 accepté = 24:00) |
 | `eb` | lecture | Inconnu (`0x06` observé) |
 | `ec` | lecture, écriture | Inconnu (`0` observé) |
 
 Chaque réglage est stocké en double, et l'application écrit les deux copies.
+Le firmware arrondit les heures à la minute (23:59:59 écrit est relu 86400).
 `tools/snapshot.sh` relève toutes ces valeurs avec `bluetoothctl`, ce qui aide
 à décoder le reste du protocole :
 

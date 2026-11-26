@@ -7,7 +7,7 @@ from homeassistant.core import HomeAssistant
 
 from .coordinator import LiloConfigEntry, LiloCoordinator
 
-PLATFORMS = [Platform.BUTTON, Platform.LIGHT, Platform.SELECT, Platform.TIME]
+PLATFORMS = [Platform.BUTTON, Platform.LIGHT, Platform.TIME]
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: LiloConfigEntry) -> bool:
@@ -15,6 +15,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: LiloConfigEntry) -> bool
     coordinator = LiloCoordinator(hass, entry)
     await coordinator.async_config_entry_first_refresh()
     entry.runtime_data = coordinator
+    coordinator.async_start_schedule()
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
 

@@ -22,11 +22,7 @@ async def async_setup_entry(
 
 
 class LiloLight(LiloEntity, LightEntity):
-    """The grow light.
-
-    "On" means enabled with a non-zero brightness: the Lilo itself still only
-    lights up between the start and end times.
-    """
+    """The grow light, switched by the schedule or by hand."""
 
     _attr_name = None
     _attr_color_mode = ColorMode.BRIGHTNESS
@@ -47,8 +43,8 @@ class LiloLight(LiloEntity, LightEntity):
         if ATTR_BRIGHTNESS in kwargs:
             percent = max(1, round(kwargs[ATTR_BRIGHTNESS] * 100 / 255))
         else:
-            percent = self.coordinator.last_brightness
-        await self.coordinator.async_write(brightness=percent)
+            percent = None
+        await self.coordinator.async_turn_on(percent)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        await self.coordinator.async_write(brightness=0)
+        await self.coordinator.async_turn_off()

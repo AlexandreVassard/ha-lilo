@@ -11,8 +11,11 @@ Protocol, reverse-engineered from the official app:
 Each setting is stored twice (e5/e6, e7/e8, e9/ea); the app always writes
 both, so this client does the same.
 
-In automatic mode the Lilo restores its own schedule once disconnected, so a
-schedule change only sticks in manual mode.
+The Lilo has no plain on/off command: it lights up at the stored brightness,
+but only between the start and end times. Home Assistant runs the schedule
+itself, so this client keeps the Lilo in manual mode with a window covering
+the whole day (what the app writes for its own "turn off" / "turn back on"
+buttons), and only ever changes the brightness.
 """
 
 from __future__ import annotations
@@ -42,10 +45,10 @@ CHARS_END = (_uuid("e9"), _uuid("ea"))
 MODE_MANUAL = 0xC3
 MODE_AUTO = 0xB2
 
-# Settings the app applies along with the automatic mode.
-AUTO_BRIGHTNESS = 100
-AUTO_START = time(6, 0)
-AUTO_END = time(22, 0)
+# Window written to the Lilo (seconds since midnight) so that only the
+# brightness decides whether it is lit: the whole day, end included. The
+# firmware rounds times to the minute and keeps 86400 as is.
+WINDOW = (0, 86400)
 
 # Tolerated drift between the Lilo clock and Home Assistant before resyncing.
 CLOCK_TOLERANCE = 60
@@ -66,71 +69,72 @@ class LiloState:
 
     mode: int
     brightness: int
-    start: time
-    end: time
+    window: tuple[int, int]  # start and end, in seconds since midnight
     clock: time
+
+    @property
+    def start(self) -> time:
+        return _seconds_to_time(self.window[0])
+
+    @property
+    def end(self) -> time:
+        return _seconds_to_time(self.window[1])
 
 
 class LiloDevice:
-    """Short-lived connections to a Lilo, so the official app keeps working."""
+    """Short-lived connections to a Lilo, so the official app keeps working.
+
+    Every connection resyncs the clock and puts the Lilo back in manual mode
+    with the whole-day window if something (e.g. the official app) changed it.
+    """
 
     def __init__(self, name: str) -> None:
         self._name = name
         self._lock = asyncio.Lock()
 
-    async def _connect(self, ble_device: BLEDevice) -> BleakClientWithServiceCache:
-        return await establish_connection(
-            BleakClientWithServiceCache, ble_device, self._name, max_attempts=3
-        )
+    async def update(
+        self, ble_device: BLEDevice, now: time
+    ) -> tuple[LiloState, LiloState]:
+        """Read the Lilo and take control of it.
 
-    async def update(self, ble_device: BLEDevice, now: time | None = None) -> LiloState:
-        """Read the settings, resyncing the Lilo clock to ``now`` if it drifted."""
-        async with self._lock:
-            client = await self._connect(ble_device)
-            try:
-                if now is not None:
-                    await self._sync_clock(client, now)
-                return await self._read(client)
-            finally:
-                await client.disconnect()
-
-    async def write(
-        self,
-        ble_device: BLEDevice,
-        *,
-        now: time | None = None,
-        mode: int | None = None,
-        brightness: int | None = None,
-        start: time | None = None,
-        end: time | None = None,
-    ) -> LiloState:
-        """Write the given settings and return the resulting state.
-
-        Changing the schedule switches to manual mode unless ``mode`` is given.
-        The clock is resynced to ``now`` in the same connection.
+        Returns the state found on connection, then the state after taking
+        control (the same object when there was nothing to change).
         """
-        if mode is None and (start is not None or end is not None):
-            mode = MODE_MANUAL
+        return await self._session(ble_device, now, None)
 
-        payloads: list[tuple[tuple[str, ...], bytes]] = []
-        if mode is not None:
-            payloads.append(((CHAR_MODE,), bytes([mode])))
-        if brightness is not None:
-            payloads.append((CHARS_BRIGHTNESS, bytes([max(0, min(100, brightness))])))
-        if start is not None:
-            payloads.append((CHARS_START, _time_to_seconds(start).to_bytes(4, "little")))
-        if end is not None:
-            payloads.append((CHARS_END, _time_to_seconds(end).to_bytes(4, "little")))
+    async def set_brightness(
+        self, ble_device: BLEDevice, now: time, brightness: int
+    ) -> LiloState:
+        """Write the brightness (0 turns the light off) and return the new state."""
+        _, state = await self._session(ble_device, now, max(0, min(100, brightness)))
+        return state
 
+    async def _session(
+        self, ble_device: BLEDevice, now: time, brightness: int | None
+    ) -> tuple[LiloState, LiloState]:
         async with self._lock:
-            client = await self._connect(ble_device)
+            client = await establish_connection(
+                BleakClientWithServiceCache, ble_device, self._name, max_attempts=3
+            )
             try:
-                if now is not None:
-                    await self._sync_clock(client, now)
-                for chars, data in payloads:
+                await self._sync_clock(client, now)
+                found = await self._read(client)
+                writes: list[tuple[tuple[str, ...], bytes]] = []
+                if found.mode != MODE_MANUAL:
+                    writes.append(((CHAR_MODE,), bytes([MODE_MANUAL])))
+                for chars, current, wanted in zip(
+                    (CHARS_START, CHARS_END), found.window, WINDOW, strict=True
+                ):
+                    if current != wanted:
+                        writes.append((chars, wanted.to_bytes(4, "little")))
+                if brightness is not None and brightness != found.brightness:
+                    writes.append((CHARS_BRIGHTNESS, bytes([brightness])))
+                if not writes:
+                    return found, found
+                for chars, data in writes:
                     for char in chars:
                         await client.write_gatt_char(char, data, response=True)
-                return await self._read(client)
+                return found, await self._read(client)
             finally:
                 await client.disconnect()
 
@@ -150,7 +154,6 @@ class LiloDevice:
         return LiloState(
             mode=await read_int(CHAR_MODE),
             brightness=await read_int(CHARS_BRIGHTNESS[0]),
-            start=_seconds_to_time(await read_int(CHARS_START[0])),
-            end=_seconds_to_time(await read_int(CHARS_END[0])),
+            window=(await read_int(CHARS_START[0]), await read_int(CHARS_END[0])),
             clock=_seconds_to_time(await read_int(CHAR_CLOCK)),
         )

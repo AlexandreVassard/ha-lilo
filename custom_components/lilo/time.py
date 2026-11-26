@@ -23,7 +23,11 @@ async def async_setup_entry(
 
 
 class LiloTime(LiloEntity, TimeEntity):
-    """Time of day the light turns on ("start") or off ("end")."""
+    """Time of day Home Assistant turns the light on ("start") or off ("end").
+
+    Stored in Home Assistant, not on the Lilo: it stays available when the
+    Lilo is out of reach.
+    """
 
     def __init__(self, coordinator: LiloCoordinator, key: str) -> None:
         super().__init__(coordinator, key)
@@ -31,8 +35,12 @@ class LiloTime(LiloEntity, TimeEntity):
         self._attr_translation_key = key
 
     @property
-    def native_value(self) -> time:
-        return getattr(self.coordinator.data, self._key)
+    def available(self) -> bool:
+        return True
+
+    @property
+    def native_value(self) -> time | None:
+        return getattr(self.coordinator, self._key)
 
     async def async_set_value(self, value: time) -> None:
-        await self.coordinator.async_write(**{self._key: value})
+        self.coordinator.async_set_schedule(**{self._key: value})
